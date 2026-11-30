@@ -79,9 +79,7 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: 安装配置解析依赖（job 隔离，不依赖其他 job 的安装）
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-yaml
+        run: bash scripts/apt-install.sh python3-yaml
       - name: 本地校验全局输入并发现启用平台
         id: platforms
         env:
@@ -115,9 +113,7 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: 安装系统测试依赖（rpmbuild 供真实 header 测试）
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rpm python3-rpm python3-yaml
+        run: bash scripts/apt-install.sh rpm python3-rpm python3-yaml
       - name: 运行本地行为测试
         run: /usr/bin/python3 -m unittest discover -s tests -v
 
@@ -160,9 +156,7 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: 安装版本比较依赖
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-rpm python3-yaml
+        run: bash scripts/apt-install.sh python3-rpm python3-yaml
       - name: 集中维护旧合并 Release（先校验后删除，保留 Git tag）
         run: |
           set -euo pipefail
