@@ -25,6 +25,8 @@
 import json
 import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -384,6 +386,62 @@ class CrossWorkflowContractTest(unittest.TestCase):
             for package in packages:
                 self.assertIn(package, runs,
                               "%s/%s 缺少 %s 安装" % (doc["name"], job, package))
+
+    def test_apt_installs_route_through_the_shared_retry_entry(self):
+        # 定时流水线无人值守：apt 下载的瞬时网络故障必须能自愈（2026-11-29
+        # tests 门禁因 python3-rpm 下载 SSL reset 失败，当天整链被跳过）。
+        # 宿主侧 apt 安装一律走 scripts/apt-install.sh 统一重试入口。
+        for path, text in ((PARENT, self.parent_text), (CHILD, self.child_text)):
+            self.assertIn("scripts/apt-install.sh", text,
+                          "%s：apt 安装必须走统一重试入口" % path.name)
+            self.assertNotIn("sudo apt-get", text,
+                             "%s：不得绕过重试入口裸调 apt-get" % path.name)
+
+    def test_apt_retry_entry_absorbs_transient_failures_and_reports_exhaustion(self):
+        # 真实行为验证：前两次失败后恢复 → 重试成功退出 0；持续失败 → 5 次
+        # 耗尽后退出 1，绝不带病继续。mock 掉 sudo/apt-get，退避置零保证确定性。
+        script = str(ROOT / "scripts" / "apt-install.sh")
+
+        def run_with_mock(fail_times):
+            tmp = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+            bindir = os.path.join(tmp, "bin")
+            os.mkdir(bindir)
+            sudo = os.path.join(bindir, "sudo")
+            apt = os.path.join(bindir, "apt-get")
+            with open(sudo, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\nexec "$@"\n')
+            apt_mock = (
+                '#!/bin/sh\n'
+                '[ "$1" = update ] && exit 0\n'
+                'n=$(cat "%(count)s" 2>/dev/null || echo 0)\n'
+                'echo $((n + 1)) > "%(count)s"\n'
+                '[ "$n" -lt %(fail_times)s ] && '
+                '{ echo "E: simulated fetch failure" >&2; exit 100; }\n'
+                'exit 0\n'
+            ) % {"count": os.path.join(tmp, "count"), "fail_times": fail_times}
+            with open(apt, "w", encoding="utf-8") as fh:
+                fh.write(apt_mock)
+            os.chmod(sudo, 0o755)
+            os.chmod(apt, 0o755)
+            env = dict(os.environ)
+            env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
+            env["APT_RETRY_SLEEP"] = "0"
+            proc = subprocess.run(["bash", script, "python3-rpm"],
+                                  capture_output=True, text=True, env=env)
+            count_path = os.path.join(tmp, "count")
+            count = 0
+            if os.path.exists(count_path):
+                count = int(pathlib.Path(count_path).read_text().strip())
+            return proc, count
+
+        proc, count = run_with_mock(fail_times=2)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(count, 3)  # 两次失败 + 第三次成功
+
+        proc, count = run_with_mock(fail_times=99)
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(count, 5)  # 重试 5 次全部失败后显式退出
 
     def test_host_python_is_explicit_and_publish_justifies_its_rpm_binding(self):
         for path, text in ((PARENT, self.parent_text), (CHILD, self.child_text)):
