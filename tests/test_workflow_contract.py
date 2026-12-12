@@ -398,50 +398,97 @@ class CrossWorkflowContractTest(unittest.TestCase):
                              "%s：不得绕过重试入口裸调 apt-get" % path.name)
 
     def test_apt_retry_entry_absorbs_transient_failures_and_reports_exhaustion(self):
-        # 真实行为验证：前两次失败后恢复 → 重试成功退出 0；持续失败 → 5 次
-        # 耗尽后退出 1，绝不带病继续。mock 掉 sudo/apt-get，退避置零保证确定性。
-        script = str(ROOT / "scripts" / "apt-install.sh")
-
-        def run_with_mock(fail_times):
-            tmp = tempfile.mkdtemp()
-            self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-            bindir = os.path.join(tmp, "bin")
-            os.mkdir(bindir)
-            sudo = os.path.join(bindir, "sudo")
-            apt = os.path.join(bindir, "apt-get")
-            with open(sudo, "w", encoding="utf-8") as fh:
-                fh.write('#!/bin/sh\nexec "$@"\n')
-            apt_mock = (
-                '#!/bin/sh\n'
-                '[ "$1" = update ] && exit 0\n'
-                'n=$(cat "%(count)s" 2>/dev/null || echo 0)\n'
-                'echo $((n + 1)) > "%(count)s"\n'
-                '[ "$n" -lt %(fail_times)s ] && '
-                '{ echo "E: simulated fetch failure" >&2; exit 100; }\n'
-                'exit 0\n'
-            ) % {"count": os.path.join(tmp, "count"), "fail_times": fail_times}
-            with open(apt, "w", encoding="utf-8") as fh:
-                fh.write(apt_mock)
-            os.chmod(sudo, 0o755)
-            os.chmod(apt, 0o755)
-            env = dict(os.environ)
-            env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
-            env["APT_RETRY_SLEEP"] = "0"
-            proc = subprocess.run(["bash", script, "python3-rpm"],
-                                  capture_output=True, text=True, env=env)
-            count_path = os.path.join(tmp, "count")
-            count = 0
-            if os.path.exists(count_path):
-                count = int(pathlib.Path(count_path).read_text().strip())
-            return proc, count
-
-        proc, count = run_with_mock(fail_times=2)
+        # 真实行为验证（mock apt-get，退避置零保证确定性）：
+        # * transient：前两次失败后恢复 → 重试成功退出 0；
+        # * permanent：持续失败 → 5 次耗尽后退出 1，绝不带病继续。
+        proc, files = self.run_apt_mock("transient", fail_times=2)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(count, 3)  # 两次失败 + 第三次成功
+        self.assertEqual(files["count"], 3)  # 两次失败 + 第三次成功
 
-        proc, count = run_with_mock(fail_times=99)
+        proc, files = self.run_apt_mock("permanent")
         self.assertEqual(proc.returncode, 1)
-        self.assertEqual(count, 5)  # 重试 5 次全部失败后显式退出
+        self.assertEqual(files["count"], 5)  # 重试 5 次全部失败后显式退出
+
+    def test_apt_retry_entry_rebuilds_sources_when_index_is_missing(self):
+        # runner 镜像偶发丢失 Ubuntu 官方 apt 源（2026-12-10：update 只剩第三方
+        # 源，install 报 Unable to locate package，重试 5 次同因失败）。脚本必须
+        # 识别该错误、重建源文件并刷新索引后自愈，而不是徒劳重试到耗尽。
+        proc, files = self.run_apt_mock("missing-index")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertGreaterEqual(files["updates"], 2)  # 初次 + 重建后各刷新一次
+        rebuilt = pathlib.Path(files["sources"]).read_text(encoding="utf-8")
+        # 套件名来自注入的 os-release；镜像表缺失时回退标准归档地址
+        self.assertIn("URIs: http://archive.ubuntu.com/ubuntu", rebuilt)
+        for suite in ("resolute", "resolute-updates", "resolute-backports",
+                      "resolute-security"):
+            self.assertIn(suite, rebuilt)
+
+    def run_apt_mock(self, mode, fail_times=0):
+        # mode:
+        # * transient：前 fail_times 次安装失败后成功（模拟下载抖动）
+        # * permanent：永远安装失败（模拟持续网络故障）
+        # * missing-index：Ubuntu 源缺失 → Unable to locate package；脚本重建
+        #   APT_SOURCES_FILE 指向的源文件后安装才成功（模拟 runner 源丢失）
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        bindir = os.path.join(tmp, "bin")
+        os.mkdir(bindir)
+        sources = os.path.join(tmp, "ubuntu.sources")
+        count = os.path.join(tmp, "count")
+        updates = os.path.join(tmp, "updates")
+        os_release = os.path.join(tmp, "os-release")
+        with open(os_release, "w", encoding="utf-8") as fh:
+            fh.write("ID=ubuntu\nVERSION_CODENAME=resolute\n")
+        sudo = os.path.join(bindir, "sudo")
+        apt = os.path.join(bindir, "apt-get")
+        with open(sudo, "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\nexec "$@"\n')
+        apt_mock = (
+            '#!/bin/sh\n'
+            'if [ "$1" = update ]; then\n'
+            '  n=$(cat "%(updates)s" 2>/dev/null || echo 0)\n'
+            '  echo $((n + 1)) > "%(updates)s"\n'
+            '  exit 0\n'
+            'fi\n'
+            'n=$(cat "%(count)s" 2>/dev/null || echo 0)\n'
+            'echo $((n + 1)) > "%(count)s"\n'
+            'case "%(mode)s" in\n'
+            'transient)\n'
+            '  [ $((n)) -lt %(fail_times)s ] && '
+            '{ echo "E: simulated fetch failure" >&2; exit 100; }\n'
+            '  ;;\n'
+            'permanent)\n'
+            '  echo "E: simulated fetch failure" >&2; exit 100 ;;\n'
+            'missing-index)\n'
+            '  [ -s "%(sources)s" ] && exit 0\n'
+            '  echo "E: Unable to locate package python3-rpm" >&2; exit 100 ;;\n'
+            'esac\n'
+            'exit 0\n'
+        ) % {"updates": updates, "mode": mode, "count": count,
+             "fail_times": fail_times, "sources": sources}
+        with open(apt, "w", encoding="utf-8") as fh:
+            fh.write(apt_mock)
+        os.chmod(sudo, 0o755)
+        os.chmod(apt, 0o755)
+        env = dict(os.environ)
+        env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
+        env["APT_RETRY_SLEEP"] = "0"
+        env["APT_OS_RELEASE"] = os_release
+        # 镜像表文件不创建：覆盖路径存在但为空 → 覆盖重建源走标准归档地址
+        env["APT_MIRRORS_FILE"] = os.path.join(tmp, "apt-mirrors.txt")
+        env["APT_SOURCES_FILE"] = sources
+        proc = subprocess.run(["bash", str(ROOT / "scripts" / "apt-install.sh"),
+                               "python3-rpm"],
+                              capture_output=True, text=True, env=env)
+
+        def read_counter(path):
+            if not os.path.exists(path):
+                return 0
+            return int(pathlib.Path(path).read_text().strip())
+
+        files = {"count": read_counter(count), "updates": read_counter(updates),
+                 "sources": sources}
+        return proc, files
 
     def test_host_python_is_explicit_and_publish_justifies_its_rpm_binding(self):
         for path, text in ((PARENT, self.parent_text), (CHILD, self.child_text)):
