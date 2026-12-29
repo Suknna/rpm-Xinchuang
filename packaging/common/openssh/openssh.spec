@@ -123,11 +123,18 @@ install or upgrade, never generates or overwrites existing host keys,
 and preserves all existing configuration files under /etc/ssh.
 
 %prep
-%setup -q
-tar -xzf %{SOURCE1} -C ..
-tar -xzf %{SOURCE2} -C ..
+# 上游 tarball 的顶层目录名偶发滞留旧版本（如 10.7p2 包内仍是 openssh-10.7p1）。
+# 不依赖包内目录名：剥掉顶层目录解压到规范路径；不使用 RPM 的源码解包宏，
+# 避免其按 name-version 强制解压/切换目录。
+cd %{_builddir}
+rm -rf %{name}-%{version}
+mkdir -p %{name}-%{version}
+tar -xzf %{SOURCE0} -C %{name}-%{version} --strip-components=1
+tar -xzf %{SOURCE1} -C %{_builddir}
+tar -xzf %{SOURCE2} -C %{_builddir}
 
 %build
+cd %{_builddir}/%{name}-%{version}
 %if 0%{?rhel} == 7
 . /opt/rh/devtoolset-9/enable
 %endif
@@ -187,6 +194,7 @@ export LIBS="$SSL_LIB/libcrypto.a \
 make
 
 %install
+cd %{_builddir}/%{name}-%{version}
 rm -rf $RPM_BUILD_ROOT
 mkdir -p -m755 $RPM_BUILD_ROOT%{_sysconfdir}/ssh
 mkdir -p -m755 $RPM_BUILD_ROOT%{_libexecdir}/openssh

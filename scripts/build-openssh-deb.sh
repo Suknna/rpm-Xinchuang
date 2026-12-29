@@ -38,8 +38,10 @@ FP="$(gpg --with-colons --fingerprint | awk -F: '/^fpr/{print $10; exit}')"
 [ "$FP" = 7168B983815A5EEF59A4ADFD2A3F414E736060BA ] || exit 2
 gpg --batch --verify "openssh-$VER.tar.gz.asc" "openssh-$VER.tar.gz"
 rm -rf "$TOP/build"
-mkdir -p "$TOP/build"
-tar -xzf "openssh-$VER.tar.gz" -C "$TOP/build"
+# 上游 tarball 的顶层目录名偶发滞留旧版本（如 10.7p2 包内仍是 openssh-10.7p1）。
+# 不依赖包内目录名：剥掉顶层目录解压到规范路径。
+mkdir -p "$TOP/build/openssh-$VER"
+tar -xzf "openssh-$VER.tar.gz" -C "$TOP/build/openssh-$VER" --strip-components=1
 cd "$TOP/build/openssh-$VER"
 cp -a "$SRC/$PACKAGING_PATH" debian
 chmod +x debian/rules debian/*.postinst
