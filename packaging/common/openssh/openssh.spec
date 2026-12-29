@@ -22,6 +22,10 @@
 
 # OpenSSH portable 版本（CI 自动更新；初始 10.0p1）
 %global ver 10.6p2
+# 上游 tarball 顶层目录名偶发滞留旧版本（如 10.7p2 包内仍是 openssh-10.7p1），
+# %prep 手动规范化解压；显式声明 buildsubdir，使 RPM 各阶段（含 %doc）都进入
+# 规范目录，而不是停留在 BUILD 根目录。
+%global buildsubdir %{name}-%{version}
 # 静态链接的 OpenSSL 版本（仅手动更新）
 %global ssl_ver 3.5.3
 # 静态链接的 zlib 版本（仅手动更新；系统 libz.a 非 PIC，无法链入 PIE，故从源码构建）
