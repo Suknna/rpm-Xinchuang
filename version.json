@@ -25,7 +25,7 @@
       "telnet": "2.8"
     },
     "ubuntu2204": {
-      "openssh": "10.6p2"
+      "openssh": "10.7p2"
     }
   }
 }
