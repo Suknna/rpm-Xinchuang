@@ -22,10 +22,6 @@
 
 # OpenSSH portable 版本（CI 自动更新；初始 10.0p1）
 %global ver 10.6p2
-# 上游 tarball 顶层目录名偶发滞留旧版本（如 10.7p2 包内仍是 openssh-10.7p1），
-# %prep 手动规范化解压；显式声明 buildsubdir，使 RPM 各阶段（含 %doc）都进入
-# 规范目录，而不是停留在 BUILD 根目录。
-%global buildsubdir %{name}-%{version}
 # 静态链接的 OpenSSL 版本（仅手动更新）
 %global ssl_ver 3.5.3
 # 静态链接的 zlib 版本（仅手动更新；系统 libz.a 非 PIC，无法链入 PIE，故从源码构建）
@@ -233,6 +229,13 @@ sed -i 's/^#UsePAM no$/UsePAM yes/' "$RPM_BUILD_ROOT%{_datadir}/openssh/sshd_con
 install -m755 contrib/redhat/sshd.init $RPM_BUILD_ROOT%{_datadir}/openssh/sshd.init
 install -m644 %{SOURCE3} $RPM_BUILD_ROOT%{_datadir}/openssh/sshd.pam
 
+# 文档显式安装到标准文档目录：%doc 阶段以 BUILD 为 cwd，依赖 RPM 的
+# buildsubdir 状态；手动规范化解压后不同 RPM 版本的该状态行为不一致。
+DOCDIR="$RPM_BUILD_ROOT%{_datadir}/doc/%{name}-%{version}"
+install -d -m755 "$DOCDIR"
+install -m644 CREDITS ChangeLog INSTALL LICENCE OVERVIEW \
+	README* PROTOCOL* TODO "$DOCDIR/"
+
 install -D -m 755 contrib/ssh-copy-id $RPM_BUILD_ROOT/usr/bin/ssh-copy-id
 install -D -m 644 contrib/ssh-copy-id.1 $RPM_BUILD_ROOT/usr/share/man/man1/ssh-copy-id.1
 perl -pi -e "s|$RPM_BUILD_ROOT||g" $RPM_BUILD_ROOT%{_mandir}/man*/*
@@ -325,7 +328,7 @@ fi
 
 %files
 %defattr(-,root,root)
-%doc CREDITS ChangeLog INSTALL LICENCE OVERVIEW README* PROTOCOL* TODO
+%{_datadir}/doc/%{name}-%{version}
 %attr(0755,root,root) %{_bindir}/scp
 %attr(0644,root,root) %{_mandir}/man1/scp.1*
 %attr(0755,root,root) %dir %{_sysconfdir}/ssh
