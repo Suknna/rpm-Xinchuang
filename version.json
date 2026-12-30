@@ -12,7 +12,7 @@
       "bash": "5.3",
       "chrony": "4.9",
       "ntp": "4.2.8p18",
-      "openssh": "10.6p2",
+      "openssh": "10.7p2",
       "sudo": "1.9.17p2",
       "telnet": "2.8"
     },
