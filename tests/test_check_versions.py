@@ -16,17 +16,8 @@ import project_config  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# 迁移自旧 version.json 的逐平台逐包等值映射（旧共享 openssh 基线拆到 el7/el8）。
-OLD_VERSIONS = {
-    "bash": {"centos7": "5.3", "el7": "5.3", "el8": "5.3"},
-    "chrony": {"centos7": "4.9", "el7": "4.9", "el8": "4.9"},
-    "ntp": {"centos7": "4.2.8p18", "el7": "4.2.8p18", "el8": "4.2.8p18"},
-    "openssh": "10.6p2",
-    "openssh_centos7": "10.6p2",
-    "openssh_ubuntu2204": "10.6p2",
-    "sudo": {"centos7": "1.9.17p2", "el7": "1.9.17p2", "el8": "1.9.17p2"},
-    "telnet": {"centos7": "2.8", "el7": "2.8", "el8": "2.8"},
-}
+# fixture 的 version.json 初始基线（新格式；不再与仓库当前 version.json 绑定，
+# 后者会随每次成功发布合法演进）。
 MIGRATED = {
     "platforms": {
         "centos7": {"bash": "5.3", "chrony": "4.9", "ntp": "4.2.8p18",
@@ -217,20 +208,16 @@ class VersionDetectionTest(unittest.TestCase):
         self.assertEqual(json.loads(values["matrix"])["include"],
                          [row("el7", "openssh", "10.6p2")])
 
-    def test_committed_version_json_equals_the_lossless_migration(self):
-        # 逐平台逐包等值：共享 openssh 基线拆到 el7/el8，centos7/ubuntu 各自对应。
-        committed = json.loads((ROOT / "version.json").read_text())
-        self.assertEqual(committed, MIGRATED)
-        for package, per_platform in OLD_VERSIONS.items():
-            if not isinstance(per_platform, dict):
-                continue
-            for platform, version in per_platform.items():
-                self.assertEqual(committed["platforms"][platform][package], version)
-        for key, expected in (("openssh_centos7", "centos7"), ("openssh_ubuntu2204", "ubuntu2204")):
-            self.assertEqual(committed["platforms"][expected]["openssh"],
-                             OLD_VERSIONS[key])
+    def test_committed_version_json_uses_supported_schema(self):
+        # version.json 会随成功发布更新，不锁定历史迁移时的具体版本号；
+        # 只需保证当前文件可加载、结构为 {platforms: {platform: {package: version}}}。
         state = check_versions.load_state(ROOT / "version.json")
-        self.assertEqual(check_versions.baseline(state, "el7", "openssh"), "10.6p2")
+        self.assertTrue(state["platforms"])
+        for platform, packages in state["platforms"].items():
+            self.assertTrue(packages, platform)
+            for package, version in packages.items():
+                self.assertIsInstance(version, str, (platform, package))
+                self.assertTrue(version, (platform, package))
         self.assertIsNone(check_versions.baseline(state, "el9", "openssh"))
 
 
